@@ -2,6 +2,7 @@ const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const { version } = require('./package.json');
 const path = require('path');
+const checkSecrets = require('./ops/check-secrets');
 
 const COMMANDS = ['refresh', 'sync', 'deploy', 'rollback', 'backup'];
 
@@ -57,7 +58,14 @@ module.exports = async function (plugin) {
   function run(cmd, args, opts) {
     return new Promise(resolve => {
       execFile(cmd, args, Object.assign({ cwd: dir, env, timeout: 120000, maxBuffer: 16 * 1024 * 1024 }, opts),
-        (err, stdout, stderr) => resolve({ code: err ? (err.code || 1) : 0, out: String(stdout).trim(), rawOut: String(stdout), err: String(stderr).trim() }));
+        (err, stdout, stderr) => resolve({
+          code: err ? (err.code || 1) : 0,
+          signal: err && err.signal,
+          // Старые версии Node.js не возвращают timedOut при остановке по таймеру.
+          timedOut: !!err && (err.timedOut === true ||
+            (err.timedOut === undefined && err.killed && err.signal === 'SIGTERM')),
+          out: String(stdout).trim(), rawOut: String(stdout), err: String(stderr).trim()
+        }));
     });
   }
   const git = args => run('git', args);
@@ -151,10 +159,7 @@ module.exports = async function (plugin) {
       try {
         const added = await git(['add', '-A']);
         if (added.code) throw new Error('Git не смог подготовить изменения');
-        const check = await run('python3', [secrets, 'check']);
-        if (check.code) throw new Error('Проверка секретов не прошла: ' + firstLine(check.err || check.out));
-        const indexCheck = await run('python3', [secrets, 'check-staged']);
-        if (indexCheck.code) throw new Error('Git-индекс не прошёл проверку: ' + firstLine(indexCheck.err));
+        await checkSecrets(run, secrets);
         const staged = await git(['diff', '--cached', '--quiet']);
         if (staged.code === 1) {
           const commit = await git(['commit', '-q', '-m', 'Правки из интерфейса intraHouse ' + stamp()]);
